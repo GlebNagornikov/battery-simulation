@@ -63,6 +63,16 @@ def plot_load(_args: argparse.Namespace) -> int:
     return 0
 
 
+def check_features(_args: argparse.Namespace) -> int:
+    import json
+
+    from src.data import read_load
+    from src.reporting import describe_validation
+
+    print(json.dumps(describe_validation(read_load()), indent=2, allow_nan=False))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Прототип управления аккумуляторным накопителем")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -75,6 +85,8 @@ def main() -> int:
     check_series.set_defaults(handler=check_data)
     plot = commands.add_parser("plot-load", help="Построить PNG-график нагрузки")
     plot.set_defaults(handler=plot_load)
+    features = commands.add_parser("check-features", help="Показать пример и проверить недельный прогноз на валидации")
+    features.set_defaults(handler=check_features)
     args = parser.parse_args()
     try:
         return args.handler(args)
