@@ -26,18 +26,20 @@ python3.12.exe -m venv .venv
 
 ## Источник измерений
 
-Кандидат для анализа на ПО-02: `load_measurements/mv_feeder/OS Edam.parquet` из [OpenSTEF / Liander 2024](https://huggingface.co/datasets/OpenSTEF/liander2024-energy-forecasting-benchmark). Ревизия набора `dce7fe9bbae0d62288986fa97fa1ee7e9d3b7044` указана в [истории Hugging Face](https://huggingface.co/datasets/OpenSTEF/liander2024-energy-forecasting-benchmark/commits/main). Стартовая страница и тесты запускаются без файла.
-
-Ручная загрузка указанной ревизии из PowerShell в `program/`:
+Для прогноза выбран ряд OS Edam из архива измерений Liander за 2024 г. Атрибуция исходных измерений: Liander 2025. Подготовленный набор опубликован OpenSTEF. Команды из `program/`:
 
 ```powershell
-New-Item -ItemType Directory -Force -Path .\data\raw | Out-Null
-$dataset = 'https://huggingface.co/datasets/OpenSTEF/liander2024-energy-forecasting-benchmark'
-$revision = 'dce7fe9bbae0d62288986fa97fa1ee7e9d3b7044'
-$remoteFile = 'load_measurements/mv_feeder/OS%20Edam.parquet'
-Invoke-WebRequest -Uri "$dataset/resolve/$revision/$remoteFile" -OutFile '.\data\raw\OS Edam.parquet'
+.\.venv\Scripts\python.exe cli.py fetch-data
+.\.venv\Scripts\python.exe cli.py check-data
+.\.venv\Scripts\python.exe cli.py plot-load
 ```
 
-Папка `data/` исключена из Git. Проверка содержимого, условий использования и контрольной суммы ряда предусмотрена на ПО-02.
+`fetch-data` скачивает один Parquet указанной ревизии в `data/raw/` и проверяет SHA-256. При повторном запуске проверяет уже имеющуюся копию. Если терминал не имеет доступа к Hugging Face, скачайте файл по ссылке **Download** на странице закреплённой ревизии и передайте его тому же загрузчику. Локальный файл проходит ту же проверку SHA-256. [OS Edam.parquet на Hugging Face](https://huggingface.co/datasets/OpenSTEF/liander2024-energy-forecasting-benchmark/blob/dce7fe9bbae0d62288986fa97fa1ee7e9d3b7044/load_measurements/mv_feeder/OS%20Edam.parquet)
+
+```powershell
+.\.venv\Scripts\python.exe cli.py fetch-data --from-file 'C:\путь\к\скачанному\OS%20Edam.parquet'
+```
+
+`check-data` выводит статистику и пример перевода в кВт. `plot-load` сохраняет [график PNG](artifacts/data/os-edam-load.png). [Паспорт ряда](docs/data-passport.md) описывает доступность измерений, а [конфигурация](config/os-edam.json) фиксирует параметры демонстрационного накопителя. Папка `data/` исключена из Git. Стартовая страница и автоматические тесты запускаются без скачивания файла.
 
 Условия распространения программы приведены в файле [LICENSE](LICENSE).

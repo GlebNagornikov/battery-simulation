@@ -1,0 +1,18 @@
+{
+  "series": "OS Edam",
+  "calibration_start_utc": "2024-01-01T00:00:00Z",
+  "calibration_end_exclusive_utc": "2024-09-01T00:00:00Z",
+  "grid_import_target_kw": 1250,
+  "allow_export": true,
+  "battery": {
+    "name": "Сценарный накопитель OS Edam",
+    "capacity_kwh": 1000,
+    "max_charge_kw": 250,
+    "max_discharge_kw": 250,
+    "soc_min_percent": 10,
+    "soc_max_percent": 90,
+    "soc_initial_percent": 50,
+    "charge_efficiency": 0.922,
+    "discharge_efficiency": 0.922
+  }
+}
