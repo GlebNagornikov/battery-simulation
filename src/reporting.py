@@ -3,12 +3,70 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 
+from src.battery import Battery, rolling_steps
 from src.data import DATA_REVISION, DATA_SHA256, PROJECT_DIR, SERIES, STEP, read_scenario
 from src.features import LOAD_LAGS, SPLITS, TARGET_COLUMNS, TARGET_OFFSETS, WEEK, FeatureBuilder, split_origins
 from src.forecast import mean_absolute_errors, weekly_forecast
 
 
 CHART_FILE = PROJECT_DIR / "artifacts" / "data" / "os-edam-load.png"
+BATTERY_CHART = PROJECT_DIR / "artifacts" / "battery" / "peak.png"
+
+
+def battery_example() -> pd.DataFrame:
+    """Synthetic, perfectly predicted load. Recompute after every executed step."""
+    battery = Battery(100, 30, 30, 10, 90, 0.9, 0.9)
+    load = [200, 200, 210, 200, 240, 265] + [200] * 10
+    forecasts = [(load[i:] + [200] * i) for i in range(len(load))]
+    runs = rolling_steps(battery, battery.min_kwh, 220, forecasts, load)
+    rows = []
+    for i, (schedule, result) in enumerate(runs):
+        step = result.step
+        first = schedule.steps[0]
+        rows.append({
+            "minute": i * 15, "load_kw": result.actual_load_kw, "limit_kw": schedule.limit_kw,
+            "action": step.action, "charge_kw": step.charge_kw, "discharge_kw": step.discharge_kw,
+            "grid_kw": result.grid_kw, "before_kwh": step.before_kwh, "after_kwh": step.after_kwh,
+            "loss_kwh": step.loss_kwh, "uncovered_kw": first.uncovered_kw, "reason": first.reason,
+        })
+    return pd.DataFrame(rows)
+
+
+def save_battery_chart(rows: pd.DataFrame, destination: Path = BATTERY_CHART) -> Path:
+    # Power holds throughout an interval. Energy is sampled at its boundaries.
+    limit = rows.limit_kw.iloc[0]
+    power = pd.concat([rows, rows.tail(1).assign(minute=240)], ignore_index=True)
+    energy = power[["minute", "before_kwh"]].copy()
+    energy.loc[energy.index[-1], "before_kwh"] = rows.after_kwh.iloc[-1]
+    labels = {"load_kw": "Без батареи", "grid_kw": "С батареей"}
+    curves = power.rename(columns=labels).melt(
+        id_vars="minute", value_vars=list(labels.values()), var_name="Режим", value_name="kw",
+    )
+    axis = alt.Axis(values=list(range(0, 241, 15)), labelAngle=0)
+    x = alt.X("minute:Q", axis=axis, scale=alt.Scale(domain=[0, 240]), title=None)
+    lines = alt.Chart(curves).mark_line(interpolate="step-after", strokeWidth=3).encode(
+        x=x, y=alt.Y("kw:Q", title="Мощность, кВт", scale=alt.Scale(zero=False, padding=12)),
+        color=alt.Color("Режим:N", title=None, legend=alt.Legend(orient="top"),
+                        scale=alt.Scale(domain=list(labels.values()), range=["#b84b25", "#155485"])),
+    )
+    rule = alt.Chart(pd.DataFrame({"limit": [limit]})).mark_rule(
+        color="#242d35", strokeDash=[6, 5], strokeWidth=1.5,
+    ).encode(y="limit:Q")
+    upper = (lines + rule).properties(width=760, height=190)
+    lower = alt.Chart(energy).mark_line(color="#047764", point=True, strokeWidth=2.6).encode(
+        x=alt.X("minute:Q", axis=axis, title="Минуты от начала расчёта"),
+        y=alt.Y("before_kwh:Q", scale=alt.Scale(zero=False, padding=12), title="Запас, кВт·ч"),
+    ).properties(width=760, height=140)
+    chart = alt.vconcat(upper, lower, spacing=22).properties(
+        title=alt.TitleParams("Заряд перед пиком и разряд во время пика", anchor="start",
+                              subtitle=f"Условный пример с точным прогнозом. Пунктир показывает предел {limit} кВт."),
+    ).configure_axis(labelFont="Arial", titleFont="Arial", labelFontSize=12, titleFontSize=13,
+                     titlePadding=10, gridColor="#e5eaef").configure_legend(
+        labelFont="Arial", labelFontSize=13,
+    ).configure_title(font="Arial", fontSize=19, subtitleFont="Arial", subtitleFontSize=14, subtitlePadding=7)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    chart.save(destination, scale_factor=1.5)
+    return destination
 
 
 def _forecast_example(builder: FeatureBuilder, origins: pd.DatetimeIndex) -> dict:

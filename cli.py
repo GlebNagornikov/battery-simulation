@@ -85,6 +85,28 @@ def train(_args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_origin(value: str):
+    import pandas as pd
+
+    try:
+        origin = pd.Timestamp(value)
+    except ValueError as exc:
+        raise ValueError("Не удалось прочитать время прогноза. Пример ввода 2024-09-01T00:00:00Z.") from exc
+    if origin.tz is None:
+        raise ValueError("Укажите дату и время с часовым поясом, например 2024-09-01T00:00:00Z.")
+    return origin.tz_convert("UTC")
+
+
+def forecast_values(forecast):
+    if not forecast.ready.iloc[0]:
+        issues = forecast.issues.iloc[0]
+        if issues.eq("warmup").all():
+            raise ValueError("Прогноз пропущен. В начале архива ещё нет необходимой истории нагрузки.")
+        reasons = ", ".join(f"{name}={issue}" for name, issue in issues.items() if issue)
+        raise ValueError(f"Прогноз пропущен. Недоступны обязательные измерения ({reasons}).")
+    return forecast.values.iloc[0].to_numpy()
+
+
 def predict(args: argparse.Namespace) -> int:
     import json
 
@@ -97,19 +119,9 @@ def predict(args: argparse.Namespace) -> int:
 
     model, report = load_model()
     reference = report["reference"]
-    try:
-        origin = pd.Timestamp(args.at if args.at is not None else reference["origin_utc"])
-    except ValueError as exc:
-        raise ValueError("Не удалось прочитать время прогноза. Пример ввода 2024-09-01T00:00:00Z.") from exc
-    if origin.tz is None:
-        raise ValueError("Укажите дату и время с часовым поясом, например 2024-09-01T00:00:00Z.")
-    origin = origin.tz_convert("UTC")
+    origin = parse_origin(args.at if args.at is not None else reference["origin_utc"])
     forecast = mlp_forecast(FeatureBuilder(read_load()), pd.DatetimeIndex([origin]), model)
-    if not forecast.ready.iloc[0]:
-        issues = forecast.issues.iloc[0]
-        reasons = ", ".join(f"{name}={issue}" for name, issue in issues.items() if issue)
-        raise ValueError(f"Прогноз пропущен. Недоступны обязательные измерения ({reasons}).")
-    values = forecast.values.iloc[0].to_numpy()
+    values = forecast_values(forecast)
     result = {
         "origin_utc": origin.isoformat(), "model_sha256": report["model_sha256"],
         "interval_starts_utc": [t.isoformat() for t in origin + TARGET_OFFSETS],
@@ -122,6 +134,67 @@ def predict(args: argparse.Namespace) -> int:
         result["max_abs_difference_kw"] = float(np.max(np.abs(values - expected)))
         result["tolerance_kw"] = ATOL_KW
     print(json.dumps(result, indent=2, allow_nan=False))
+    return 0
+
+
+def show_plans(at: str) -> int:
+    import pandas as pd
+
+    from src.battery import Battery, plan
+    from src.data import read_load, read_scenario
+    from src.features import TARGET_OFFSETS, FeatureBuilder
+    from src.forecast import load_model, mlp_forecast, weekly_forecast
+
+    origin = parse_origin(at)
+    origins = pd.DatetimeIndex([origin])
+    load = read_load()
+    builder = FeatureBuilder(load.loc[load.timestamp < origin])
+    model, _ = load_model()
+    scenario = read_scenario()
+    params = scenario["battery"].copy()
+    name = params.pop("name")
+    initial_soc = params.pop("soc_initial_percent")
+    battery = Battery(**params)
+    energy = battery.initial_energy(initial_soc)
+    limit = scenario["grid_import_target_kw"]
+    print(f"{name}. Начальный запас {energy:g} кВт·ч, предел {limit:g} кВт.")
+    print("Показан план. К исполнению предлагается только первая строка каждого варианта.")
+    available = False
+    for method, forecast in (("Недельный", weekly_forecast(builder, origins)),
+                             ("MLP", mlp_forecast(builder, origins, model))):
+        print(f"\n{method}")
+        try:
+            values = forecast_values(forecast)
+        except ValueError as error:
+            print(error)
+            continue
+        schedule = plan(battery, energy, values, limit)
+        available = True
+        print("Начало UTC        Прогноз   Заряд  Разряд     Сеть  Остаток   Сверх предела  Причина")
+        print("                      кВт     кВт     кВт      кВт    кВт·ч             кВт")
+        for time, row in zip(origin + TARGET_OFFSETS, schedule.steps):
+            s = row.step
+            print(f"{time:%Y-%m-%d %H:%M}  {row.forecast_kw:7.2f}  {s.charge_kw:6.2f}  {s.discharge_kw:6.2f}"
+                  f"  {row.expected_grid_kw:7.2f}  {s.after_kwh:7.2f}  {row.uncovered_kw:14.2f}  {row.reason}")
+        print(f"На первые 15 минут выбрано действие «{schedule.steps[0].step.action}». "
+              f"Максимальное непокрытое превышение за четыре часа {schedule.max_uncovered_kw:.2f} кВт.")
+    return 0 if available else 1
+
+
+def check_battery(args: argparse.Namespace) -> int:
+    if args.at is not None:
+        return show_plans(args.at)
+
+    from src.reporting import battery_example, save_battery_chart
+
+    rows = battery_example()
+    print("Условный пример. Шаг 15 минут, прогноз точный. Все мощности в кВт, запас в кВт·ч.")
+    print(" Мин  Нагрузка  Действие   Заряд  Разряд   Сеть  Запас после  Превышение  Причина")
+    for r in rows.itertuples():
+        print(f"{r.minute:4}  {r.load_kw:8.2f}  {r.action:8}  {r.charge_kw:6.2f}  {r.discharge_kw:6.2f}"
+              f"  {r.grid_kw:6.2f}  {r.after_kwh:11.2f}  {r.uncovered_kw:10.2f}  {r.reason}")
+    print(f"Потери за четыре часа {rows.loss_kwh.sum():.3f} кВт·ч.")
+    print(f"График: {save_battery_chart(rows)}")
     return 0
 
 
@@ -144,6 +217,9 @@ def main() -> int:
     prediction = commands.add_parser("predict", help="Загрузить MLP и получить 16 значений в кВт")
     prediction.add_argument("--at", help="Начало прогноза с часовым поясом. По умолчанию проверяется контрольный пример")
     prediction.set_defaults(handler=predict)
+    battery = commands.add_parser("check-battery", help="Показать условный пример с графиком или план по прогнозам")
+    battery.add_argument("--at", help="Построить планы OS Edam на указанное время с часовым поясом")
+    battery.set_defaults(handler=check_battery)
     args = parser.parse_args()
     try:
         return args.handler(args)

@@ -66,10 +66,11 @@ class FeatureBuilder:
         repeated_origins = origins.repeat(len(offsets))
         times = repeated_origins + pd.TimedeltaIndex(np.tile(offsets, len(origins)))
         measurements = self.measurements(times)
+        warmup = np.ones(len(times), dtype=bool) if self._load.empty else times < self._load.index[0]
         codes = np.select(
             [
                 times + STEP > repeated_origins,
-                times < self._load.index[0],
+                warmup,
                 measurements["usable_at"].isna(),
                 measurements["usable_at"].array > repeated_origins,
                 measurements["load_kw"].isna(),

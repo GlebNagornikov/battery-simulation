@@ -21,6 +21,13 @@ def raw_load():
     })
 
 
+def test_empty_history_before_first_measurement_is_warmup(raw_load):
+    builder = FeatureBuilder(prepare_load(raw_load).iloc[:0])
+    for inputs in (builder.features(ORIGINS), weekly_forecast(builder, ORIGINS)):
+        assert not inputs.ready.iloc[0]
+        assert inputs.issues.iloc[0].eq("warmup").all()
+
+
 def test_lags_targets_and_weekly_values_use_exact_interval_starts(raw_load):
     builder = FeatureBuilder(prepare_load(raw_load))
     historical_kw = raw_load.set_index("timestamp")["load"] / 1000

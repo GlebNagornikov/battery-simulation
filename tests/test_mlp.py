@@ -5,10 +5,11 @@ import pandas as pd
 import pytest
 
 from src import features
+from src.battery import Battery, execute_first, plan
 from src.data import STEP, prepare_load
 from src.features import TARGET_COLUMNS, TRAIN_END, WEEK, FeatureBuilder
 from src.forecast import (
-    ATOL_KW, FEATURE_ORDER, SEED, WIDTHS, load_model, mlp_forecast, save_model, train_mlp,
+    ATOL_KW, FEATURE_ORDER, SEED, WIDTHS, load_model, mlp_forecast, save_model, train_mlp, weekly_forecast,
 )
 
 
@@ -85,6 +86,32 @@ def test_weekly_missing_source_does_not_block_mlp(sample, fitted):
     val_x, _ = builder.examples("validation")
     assert report["weekly"]["scored_origins"] == len(val_x) - 1
     assert all(c["scored_origins"] == len(val_x) - 1 for c in report["candidates"])
+
+
+def test_same_planner_ignores_future_measurements_for_both_methods(sample, fitted, monkeypatch):
+    model, _ = fitted
+    origins = pd.DatetimeIndex([TRAIN_END])
+    battery = Battery(100, 30, 30, 10, 90, 0.9, 0.9)
+
+    def forbid_targets(*args):
+        pytest.fail("Планирование запросило будущие измерения")
+
+    monkeypatch.setattr(FeatureBuilder, "targets", forbid_targets)
+
+    def decisions(data):
+        builder = FeatureBuilder(data)
+        forecasts = weekly_forecast(builder, origins), mlp_forecast(builder, origins, model)
+        return [plan(battery, 50, f.values.iloc[0], 300) for f in forecasts]
+
+    before = decisions(sample)
+    changed = sample.copy()
+    changed.loc[changed.timestamp >= TRAIN_END, "load_kw"] += 9000
+    assert decisions(changed) == decisions(sample.loc[sample.timestamp < TRAIN_END]) == before
+    for schedule in before:
+        original = execute_first(schedule, 500)
+        high = execute_first(schedule, 9500)
+        assert original.step.discharge_kw == high.step.discharge_kw == 30
+        assert high.grid_kw - original.grid_kw == 9000
 
 
 def test_reload_and_detect_bad_files(tmp_path, fitted, sample):
