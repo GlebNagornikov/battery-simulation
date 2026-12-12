@@ -73,6 +73,58 @@ def check_features(_args: argparse.Namespace) -> int:
     return 0
 
 
+def train(_args: argparse.Namespace) -> int:
+    import json
+
+    from src.data import read_load
+    from src.forecast import save_model, train_mlp
+
+    model, report = train_mlp(read_load())
+    save_model(model, report)
+    print(json.dumps(report, indent=2, allow_nan=False))
+    return 0
+
+
+def predict(args: argparse.Namespace) -> int:
+    import json
+
+    import numpy as np
+    import pandas as pd
+
+    from src.data import read_load
+    from src.features import TARGET_OFFSETS, FeatureBuilder
+    from src.forecast import ATOL_KW, load_model, mlp_forecast
+
+    model, report = load_model()
+    reference = report["reference"]
+    try:
+        origin = pd.Timestamp(args.at if args.at is not None else reference["origin_utc"])
+    except ValueError as exc:
+        raise ValueError("Не удалось прочитать время прогноза. Пример ввода 2024-09-01T00:00:00Z.") from exc
+    if origin.tz is None:
+        raise ValueError("Укажите дату и время с часовым поясом, например 2024-09-01T00:00:00Z.")
+    origin = origin.tz_convert("UTC")
+    forecast = mlp_forecast(FeatureBuilder(read_load()), pd.DatetimeIndex([origin]), model)
+    if not forecast.ready.iloc[0]:
+        issues = forecast.issues.iloc[0]
+        reasons = ", ".join(f"{name}={issue}" for name, issue in issues.items() if issue)
+        raise ValueError(f"Прогноз пропущен. Недоступны обязательные измерения ({reasons}).")
+    values = forecast.values.iloc[0].to_numpy()
+    result = {
+        "origin_utc": origin.isoformat(), "model_sha256": report["model_sha256"],
+        "interval_starts_utc": [t.isoformat() for t in origin + TARGET_OFFSETS],
+        "forecast_kw": values.tolist(),
+    }
+    if origin == pd.Timestamp(reference["origin_utc"]):
+        expected = np.asarray(reference["forecast_kw"])
+        if expected.shape != values.shape or not np.allclose(values, expected, rtol=0, atol=ATOL_KW):
+            raise ValueError("Прогноз после загрузки не совпал с контрольным.")
+        result["max_abs_difference_kw"] = float(np.max(np.abs(values - expected)))
+        result["tolerance_kw"] = ATOL_KW
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Прототип управления аккумуляторным накопителем")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -87,6 +139,11 @@ def main() -> int:
     plot.set_defaults(handler=plot_load)
     features = commands.add_parser("check-features", help="Показать пример и проверить недельный прогноз на валидации")
     features.set_defaults(handler=check_features)
+    training = commands.add_parser("train", help="Обучить MLP и сохранить лучшую по валидации сеть")
+    training.set_defaults(handler=train)
+    prediction = commands.add_parser("predict", help="Загрузить MLP и получить 16 значений в кВт")
+    prediction.add_argument("--at", help="Начало прогноза с часовым поясом. По умолчанию проверяется контрольный пример")
+    prediction.set_defaults(handler=predict)
     args = parser.parse_args()
     try:
         return args.handler(args)

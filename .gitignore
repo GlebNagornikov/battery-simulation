@@ -17,6 +17,7 @@ secrets.toml
 
 # Исходные данные, локальные копии и рабочая база
 /data/
+/artifacts/models/
 *.parquet
 *.sqlite
 *.sqlite-*
