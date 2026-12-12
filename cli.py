@@ -198,6 +198,131 @@ def check_battery(args: argparse.Namespace) -> int:
     return 0
 
 
+def cards(args: argparse.Namespace) -> int:
+    from dataclasses import fields, replace
+
+    from src.battery import Battery
+    from src.data import read_scenario
+    from src.storage import Storage
+
+    store = Storage(args.db) if args.db else Storage()
+    changes = {f.name: value for f in fields(Battery) if (value := getattr(args, f.name)) is not None}
+    if args.create is not None:
+        if args.name is not None or args.location is None:
+            raise ValueError("Укажите имя после --create и место после --location.")
+        params = read_scenario()["battery"].copy()
+        params.pop("name")
+        params.pop("soc_initial_percent")
+        store.create_card(args.create, args.location, Battery(**(params | changes)))
+    elif args.edit is not None:
+        old = store.get_card(args.edit)
+        store.update_card(replace(old, name=args.name if args.name is not None else old.name,
+                                  location=args.location if args.location is not None else old.location,
+                                  battery=replace(old.battery, **changes)))
+    elif changes or args.name is not None or args.location is not None:
+        raise ValueError("Для изменения полей укажите --create или --edit.")
+    for card in store.list_cards():
+        b = card.battery
+        print(f"№{card.id} {card.name} ({card.location}). Ёмкость {b.capacity_kwh:g} кВт·ч, "
+              f"заряд {b.max_charge_kw:g} кВт, разряд {b.max_discharge_kw:g} кВт, "
+              f"границы {b.soc_min_percent:g}–{b.soc_max_percent:g} %, "
+              f"КПД заряда {b.charge_efficiency:g}, КПД разряда {b.discharge_efficiency:g}.")
+    return 0
+
+
+def save_example(store, card_id: int, soc: float | None) -> int:
+    import pandas as pd
+
+    from src.battery import execute_first, plan
+    from src.data import STEP, read_load, read_scenario
+    from src.features import FeatureBuilder
+    from src.forecast import load_model, mlp_forecast, weekly_forecast
+    from src.storage import Conditions, JournalStep
+
+    scenario = read_scenario()
+    card = store.get_card(card_id)
+    if soc is None:
+        soc = scenario["battery"]["soc_initial_percent"]
+    initial = card.battery.initial_energy(soc)
+    times = pd.date_range("2024-09-27T16:30Z", periods=3, freq=STEP)
+    model, report = load_model()
+    c = Conditions(card, times[0], times[-1] + STEP, "archive",
+                   {"mlp": report["model_sha256"], "weekly": "weekly-utc-7d-v1"},
+                   scenario["grid_import_target_kw"], soc)
+    load = read_load()
+    builder = FeatureBuilder(load)
+    forecasts = {"mlp": mlp_forecast(builder, times, model), "weekly": weekly_forecast(builder, times)}
+    energy = dict.fromkeys(forecasts, initial)
+    rows = []
+    for time in times:
+        for method, forecast in forecasts.items():
+            if not forecast.ready.loc[time]:
+                raise ValueError(f"Недоступен прогноз {method} на {time}.")
+            schedule = plan(card.battery, energy[method], forecast.values.loc[time], c.limit_kw)
+            result = execute_first(schedule, builder.measurements(pd.DatetimeIndex([time])).load_kw.iloc[0])
+            rows.append(JournalStep(time, method, schedule, result))
+            energy[method] = result.step.after_kwh
+    return store.save_run(c, rows)
+
+
+def history(args: argparse.Namespace) -> int:
+    from src.storage import Storage, replay
+
+    store = Storage(args.db) if args.db else Storage()
+    run_id = args.show if args.verify is None else args.verify
+    if args.demo is not None:
+        run_id = save_example(store, args.demo, args.soc)
+        print(f"Сохранён расчёт №{run_id}.")
+    elif args.soc is not None:
+        raise ValueError("Для начального заряда укажите --demo.")
+    if run_id is None:
+        runs = store.list_runs()
+        if not runs:
+            print("Сохранённых расчётов пока нет.")
+        for number, c in runs:
+            print(f"№{number} {c.series}, {c.start_utc} ... {c.end_utc}, {c.mode}, {c.card.name}")
+        return 0
+    c, rows = store.get_run(run_id)
+    if args.verify is not None:
+        if list(replay(c, rows)) != rows:
+            raise ValueError("При повторе план или исполнение отличается от журнала.")
+        print(f"Совпали все планы и результаты. Строк в журнале {len(rows)}.")
+    print(f"№{run_id} {c.series}, {c.start_utc} ... {c.end_utc}. {c.card.name}. "
+          f"Ёмкость {c.card.battery.capacity_kwh:g} кВт·ч, начальный заряд {c.initial_soc_percent:g} %, "
+          f"предел {c.limit_kw:g} кВт.")
+    print("Время UTC  Метод     Прогноз   Действие      кВт     Факт     Сеть    Запас")
+    for row in rows:
+        first = row.schedule.steps[0]
+        s, e = first.step, row.execution
+        actual = f"{e.actual_load_kw:8.2f} {e.grid_kw:8.2f}" if e else "       .        ."
+        print(f"{row.origin_utc:%H:%M}      {row.method:7} {first.forecast_kw:9.2f}   {s.action:8} "
+              f"{s.charge_kw+s.discharge_kw:8.2f} {actual} {s.after_kwh:8.2f}")
+    print("Приведена первая команда каждого плана. Мощности в кВт, запас после команды в кВт·ч.")
+    return 0
+
+
+def add_storage_commands(commands):
+    registry = commands.add_parser("cards", help="Просмотреть реестр, создать или изменить карточку")
+    action = registry.add_mutually_exclusive_group()
+    action.add_argument("--create", metavar="ИМЯ", help="Создать по образцу OS Edam, укажите --location")
+    action.add_argument("--edit", type=int, metavar="ID", help="Изменить карточку")
+    registry.add_argument("--name", help="Новое имя при изменении")
+    registry.add_argument("--location", help="Место установки")
+    for option in ("capacity-kwh", "max-charge-kw", "max-discharge-kw", "soc-min-percent",
+                   "soc-max-percent", "charge-efficiency", "discharge-efficiency"):
+        registry.add_argument("--" + option, type=float)
+    registry.set_defaults(handler=cards)
+    journal = commands.add_parser("history", help="Посмотреть журнал или сохранить короткий пример OS Edam")
+    action = journal.add_mutually_exclusive_group()
+    action.add_argument("--demo", type=int, metavar="ID", help="Рассчитать пример для указанной карточки")
+    action.add_argument("--show", type=int, metavar="ID", help="Открыть сохранённый запуск")
+    action.add_argument("--verify", type=int, metavar="ID", help="Повторить расчёт по снимку и прогнозам")
+    journal.add_argument("--soc", type=float, help="Начальный заряд в процентах для --demo")
+    journal.set_defaults(handler=history)
+    for command in (registry, journal):
+        command.add_argument("--db", type=Path, help="Путь к отдельной базе SQLite")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Прототип управления аккумуляторным накопителем")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -220,10 +345,11 @@ def main() -> int:
     battery = commands.add_parser("check-battery", help="Показать условный пример с графиком или план по прогнозам")
     battery.add_argument("--at", help="Построить планы OS Edam на указанное время с часовым поясом")
     battery.set_defaults(handler=check_battery)
+    add_storage_commands(commands)
     args = parser.parse_args()
     try:
         return args.handler(args)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return 1
 
