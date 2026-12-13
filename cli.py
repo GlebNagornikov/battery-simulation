@@ -233,36 +233,15 @@ def cards(args: argparse.Namespace) -> int:
 def save_example(store, card_id: int, soc: float | None) -> int:
     import pandas as pd
 
-    from src.battery import execute_first, plan
-    from src.data import STEP, read_load, read_scenario
-    from src.features import FeatureBuilder
-    from src.forecast import load_model, mlp_forecast, weekly_forecast
-    from src.storage import Conditions, JournalStep
+    from src.data import STEP, read_scenario
+    from src.experiment import calculate
 
     scenario = read_scenario()
-    card = store.get_card(card_id)
     if soc is None:
         soc = scenario["battery"]["soc_initial_percent"]
-    initial = card.battery.initial_energy(soc)
-    times = pd.date_range("2024-09-27T16:30Z", periods=3, freq=STEP)
-    model, report = load_model()
-    c = Conditions(card, times[0], times[-1] + STEP, "archive",
-                   {"mlp": report["model_sha256"], "weekly": "weekly-utc-7d-v1"},
-                   scenario["grid_import_target_kw"], soc)
-    load = read_load()
-    builder = FeatureBuilder(load)
-    forecasts = {"mlp": mlp_forecast(builder, times, model), "weekly": weekly_forecast(builder, times)}
-    energy = dict.fromkeys(forecasts, initial)
-    rows = []
-    for time in times:
-        for method, forecast in forecasts.items():
-            if not forecast.ready.loc[time]:
-                raise ValueError(f"Недоступен прогноз {method} на {time}.")
-            schedule = plan(card.battery, energy[method], forecast.values.loc[time], c.limit_kw)
-            result = execute_first(schedule, builder.measurements(pd.DatetimeIndex([time])).load_kw.iloc[0])
-            rows.append(JournalStep(time, method, schedule, result))
-            energy[method] = result.step.after_kwh
-    return store.save_run(c, rows)
+    start = pd.Timestamp("2024-09-27T16:30Z")
+    return store.save_run(*calculate(store.get_card(card_id), start, start + 3 * STEP, soc,
+                                     scenario["grid_import_target_kw"]))
 
 
 def history(args: argparse.Namespace) -> int:

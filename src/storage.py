@@ -64,6 +64,8 @@ class Conditions:
     series: str = SERIES
     data_sha256: str = DATA_SHA256
     request_id: str = field(default_factory=lambda: uuid4().hex)
+    # Published history before a recommendation, or scoring tail after a simulation.
+    context_kw: tuple[float | None, ...] = ()
 
     def __post_init__(self):
         self.card.battery.initial_energy(self.initial_soc_percent)
@@ -75,6 +77,10 @@ class Conditions:
             raise ValueError("Неверный режим или период.")
         if self.mode == "recommendation" and end - start != HORIZON:
             raise ValueError("Рекомендация требует прогноза на четыре часа.")
+        if self.context_kw:
+            if len(self.context_kw) != (8 if self.mode == "recommendation" else HORIZON // STEP - 1):
+                raise ValueError("Неверное число дополнительных измерений.")
+            _check_numbers(*(v for v in self.context_kw if v is not None))
         if not self.versions or not self.versions.keys() <= {"weekly", "mlp"}:
             raise ValueError("Укажите методы прогноза и их версии.")
         for value in (self.series, self.data_sha256, self.request_id, *self.versions.values()):
@@ -154,11 +160,12 @@ def _decode_step(row, limit_kw):
 
 def _read_conditions(row):
     snapshot = json.loads(row["snapshot_json"])
+    context = tuple(snapshot.pop("context_kw", ()))
     battery = Battery(**snapshot.pop("battery"))
     return Conditions(Card(**snapshot, battery=battery), pd.Timestamp(row["start_utc"]),
                       pd.Timestamp(row["end_utc"]), row["mode"], json.loads(row["versions_json"]),
                       row["limit_kw"], row["initial_soc_percent"], row["series"],
-                      row["data_sha256"], row["request_id"])
+                      row["data_sha256"], row["request_id"], context)
 
 
 def _card(row):
@@ -252,7 +259,7 @@ class Storage:
                 INSERT INTO runs (request_id,battery_id,snapshot_json,series,data_sha256,start_utc,
                     end_utc,mode,versions_json,limit_kw,initial_soc_percent)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)
-            """, (c.request_id, c.card.id, _json(asdict(c.card)), c.series, c.data_sha256,
+            """, (c.request_id, c.card.id, _json(dict(asdict(c.card), context_kw=c.context_kw)), c.series, c.data_sha256,
                   _utc(c.start_utc).isoformat(), _utc(c.end_utc).isoformat(), c.mode, _json(c.versions),
                   float(c.limit_kw), float(c.initial_soc_percent))).lastrowid
             db.executemany("""

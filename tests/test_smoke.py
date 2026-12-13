@@ -5,13 +5,16 @@ from pandas.testing import assert_frame_equal
 from streamlit.testing.v1 import AppTest
 
 
-def test_start_page_renders():
+def test_start_page_renders(tmp_path, monkeypatch):
+    from src import storage
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "smoke.sqlite3")
     app_path = Path(__file__).resolve().parents[1] / "app.py"
-    page = AppTest.from_file(str(app_path)).run()
+    page = AppTest.from_file(str(app_path), default_timeout=30).run()
 
     assert len(page.exception) == 0
-    assert page.title[0].value == "Аккумуляторный накопитель"
-    assert page.success[0].value == "Приложение запущено."
+    assert page.title[0].value == "Управление накопителем"
+    assert page.button[0].label == "Рассчитать и сохранить"
+    assert not storage.Storage(storage.DB_PATH).list_runs()
 
 
 def test_parquet_round_trip(tmp_path):
