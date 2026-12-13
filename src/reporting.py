@@ -3,6 +3,7 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 
+from src.labels import AFTER, BEFORE, GRID, NEED
 from src.battery import EPS, Battery, rolling_steps
 from src.data import DATA_REVISION, DATA_SHA256, PROJECT_DIR, SERIES, STEP, read_scenario
 from src.features import LOAD_LAGS, SPLITS, TARGET_COLUMNS, TARGET_OFFSETS, WEEK, FeatureBuilder, split_origins
@@ -219,15 +220,21 @@ def explain(row, battery):
     text = [
         f"С {start:%d.%m %H:%M} до {start + 16 * STEP:%d.%m %H:%M} UTC ожидается максимум "
         f"{number(peak.forecast_kw)} кВт в интервале {t:%H:%M}–{t + STEP:%H:%M}. "
-        f"Предел импорта составляет {number(schedule.limit_kw)} кВт.",
-        f"В {start:%H:%M} рекомендовано действие «{s.action}»"
-        + (f" с мощностью {number(s.charge_kw + s.discharge_kw)} кВт" if s.charge_kw or s.discharge_kw else "")
-        + f". {first.reason} После первых 15 минут в батарее останется {number(s.after_kwh)} кВт·ч.",
-        f"В начале доступно {number(free)} кВт·ч сверх минимума {number(battery.min_kwh)} кВт·ч.",
+        f"Цель состоит в том, чтобы брать из сети не более {number(schedule.limit_kw)} кВт.",
+        f"В {start:%H:%M} запас составляет {number(s.before_kwh)} кВт·ч "
+        f"({number(100 * s.before_kwh / battery.capacity_kwh)} % от {number(battery.capacity_kwh)} кВт·ч). "
+        f"В батарее нужно оставить {number(battery.min_kwh)} кВт·ч ({battery.soc_min_percent:g} %). "
+        f"До нижней границы можно израсходовать {number(free)} кВт·ч. "
+        f"С учётом потерь это даст на стороне сети до {number(free * battery.discharge_efficiency)} кВт·ч.",
     ]
     if peak.forecast_kw <= schedule.limit_kw:
-        text.append("Превышений нет. Батарея будет ожидать все четыре часа.")
+        text.append("Превышений нет. На все четыре часа запланировано «Ожидание». Батарея не заряжается "
+                    "и не отдаёт энергию, поэтому её запас останется прежним.")
     else:
+        command = (f"«{s.action}» мощностью {number(s.charge_kw + s.discharge_kw)} кВт"
+                   if s.charge_kw or s.discharge_kw else "«Ожидание» без заряда и разряда")
+        text.append(f"На {start:%H:%M}–{start + STEP:%H:%M} рекомендовано {command}. "
+                    f"{first.reason} К концу интервала в батарее останется {number(s.after_kwh)} кВт·ч.")
         if first.future_need_kwh:
             text.append(f"Для покрытия превышений после первой четверти часа потребуется "
                         f"{number(first.future_need_kwh)} кВт·ч с учётом КПД и предела мощности.")
@@ -242,17 +249,17 @@ def explain(row, battery):
                         f", поскольку {' и '.join(reasons)}.")
         else:
             text.append("По прогнозу батарея сможет удержать мощность сети в пределах цели.")
-    return " ".join(text)
+    return "\n\n".join(text)
 
 
 def plan_table(row):
     return pd.DataFrame([{
         "Начало, UTC": (row.origin_utc + i * STEP).strftime("%Y-%m-%d %H:%M"),
         "Прогноз, кВт": p.forecast_kw, "Действие": p.step.action,
-        "Мощность, кВт": p.step.charge_kw + p.step.discharge_kw, "Сеть по плану, кВт": p.expected_grid_kw,
-        "После, кВт·ч": p.step.after_kwh, "Заряд, %": p.step.soc_percent,
-        "Сверх предела, кВт": p.uncovered_kw, "До, кВт·ч": p.step.before_kwh,
-        "Потребность после шага, кВт·ч": p.future_need_kwh, "Потери, кВт·ч": p.step.loss_kwh,
+        "Мощность батареи, кВт": p.step.charge_kw + p.step.discharge_kw, GRID: p.expected_grid_kw,
+        BEFORE: p.step.before_kwh, AFTER: p.step.after_kwh, "Заряд в конце, %": p.step.soc_percent,
+        "Сверх предела, кВт": p.uncovered_kw,
+        NEED: p.future_need_kwh, "Потери, кВт·ч": p.step.loss_kwh,
         "Причина": p.reason,
     } for i, p in enumerate(row.schedule.steps)])
 
@@ -261,40 +268,43 @@ def forecast_series(row, history):
     start = row.origin_utc
     result = pd.DataFrame({
         "Прогноз нагрузки": [p.forecast_kw for p in row.schedule.steps],
-        "Сеть по плану": [p.expected_grid_kw for p in row.schedule.steps],
+        "Сеть с батареей по плану": [p.expected_grid_kw for p in row.schedule.steps],
     }, index=start + TARGET_OFFSETS)
     if history:
-        past = pd.DataFrame({"Измерения": history},
+        past = pd.DataFrame({"Измерения до прогноза": history},
                             index=pd.date_range(end=start - STEP, periods=len(history), freq=STEP))
         result = pd.concat([past, result])
     return result
 
 
-def curves(frame, *, limit=None):
+COLORS = {"Измерения до прогноза": "#54677e", "Прогноз нагрузки": "#1466cc",
+          "Сеть с батареей по плану": "#00816f", "Без батареи": "#54677e",
+          "Недельный": "#b05d0c", "MLP": "#007e70"}
+
+
+def curves(frame, *, limit=None, show_limit=True):
     """Encode the horizontal axis explicitly in UTC even on a non-UTC browser."""
-    colors = {"Измерения": "#54677e", "Прогноз нагрузки": "#1466cc", "Сеть по плану": "#00816f",
-              "Без батареи": "#54677e", "Недельный": "#cd7216", "MLP": "#007e70"}
     data = frame.rename_axis("time").reset_index()
     data["label"] = data.time.dt.strftime("%d.%m %H:%M")
     data["time"] = data.time.dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     chart = alt.Chart(alt.Data(values=data.astype(object).where(data.notna(), None).to_dict("records"))).transform_fold(
         list(frame.columns), as_=["series", "value"]
-    ).transform_filter("isValid(datum.value)").mark_line(
+    ).mark_line(invalid="break-paths-show-domains",
         strokeWidth=2.5, point=len(frame) <= 32, interpolate="step-after" if limit is not None else "linear"
     ).encode(
         x=alt.X("time:T", title="Время (UTC)", scale=alt.Scale(type="utc"),
                 axis=alt.Axis(format="%d.%m %H:%M" if len(frame) > 96 else "%H:%M", tickCount=7)),
         y=alt.Y("value:Q", title="Мощность (кВт)" if limit is not None else "Запас энергии (кВт·ч)",
                 scale=alt.Scale(zero=False)),
-        color=alt.Color("series:N", title=None, legend=alt.Legend(orient="top", labelLimit=185),
-                        scale=alt.Scale(domain=list(frame.columns), range=[colors[k] for k in frame])),
+        color=alt.Color("series:N", title=None, legend=None,
+                        scale=alt.Scale(domain=list(frame.columns), range=[COLORS[k] for k in frame])),
         strokeDash=alt.StrokeDash("series:N", legend=None,
                                   scale=alt.Scale(domain=list(frame.columns),
-                                                  range=[[6, 4] if i == 1 else [1, 0] for i in range(len(frame.columns))])),
+                                                  range=[[6, 4] if key in ("Прогноз нагрузки", "Недельный") else [1, 0] for key in frame])),
         tooltip=[alt.Tooltip("label:N", title="UTC"), alt.Tooltip("series:N", title="Ряд"),
                  alt.Tooltip("value:Q", title="кВт" if limit is not None else "кВт·ч", format=".2f")],
     )
-    if limit is not None:
+    if limit is not None and show_limit:
         rule = alt.Chart(alt.Data(values=[{"limit": limit}])).mark_rule(
             color="#bb4045", strokeDash=[3, 4]
         ).encode(y="limit:Q")

@@ -165,9 +165,9 @@ def test_app_archive_filter_and_reopen(scenario):
     app.segmented_control[0].set_value("Архивное сравнение").run()
     app.button[0].click().run()
     assert not app.exception and not app.error
-    assert len(app.dataframe[2].value) == 32
+    assert len(next(d.value for d in app.dataframe if "Команда" in d.value)) == 32
     app.radio[0].set_value("MLP").run()
-    assert len(app.dataframe[2].value) == 16
+    assert len(next(d.value for d in app.dataframe if "Команда" in d.value)) == 16
     app = start_page()
     app.segmented_control[0].set_value("История").run()
     app.button[0].click().run()
@@ -192,3 +192,82 @@ def test_app_registry_create_edit_and_validate(scenario):
     app.button[0].click().run()
     assert db.get_card(2).battery.capacity_kwh == 900.
     assert db.get_card(1).battery.capacity_kwh == 1000.
+
+
+def test_delete_selected_only_and_rollback(scenario):
+    db, _ = scenario
+    card = db.get_card(1)
+    for soc in (50, 10, 80):
+        db.save_run(*calculate(card, T, T + 2 * STEP, soc, 1250))
+    old = {i: c.request_id for i, c in db.list_runs()}
+    saved = db.get_run(2)
+    with pytest.raises(ValueError, match="История изменилась"):
+        db.delete_runs({1: old[1], 2: "different-request"})
+    assert len(db.list_runs()) == 3 and len(db.get_run(1)[1]) == 4
+    db.delete_runs({1: old[1], 3: old[3]})
+    assert db.list_runs() == [(2, saved[0])]
+    assert db.get_run(2) == saved and db.get_card(1) == card
+    with db._connection() as conn:
+        assert conn.execute("SELECT DISTINCT run_id FROM steps").fetchall()[0][0] == 2
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_history_selection_and_confirmation(scenario):
+    db, _ = scenario
+    for soc in (50, 10):
+        db.save_run(*calculate(db.get_card(1), T, T + HORIZON, soc, 1250, method="weekly"))
+    app = start_page()
+    app.segmented_control[0].set_value("История").run()
+    assert "Прогноз и план" in app.multiselect[0].options[0]
+    token = db.get_run(1)[0].request_id
+    app.multiselect[0].set_value([token]).run()
+    assert not app.exception
+    assert next(b for b in app.button if b.label == "Удалить из истории").disabled
+    assert len(db.list_runs()) == 2
+    next(b for b in app.checkbox if "Подтверждаю" in b.label).check().run()
+    next(b for b in app.button if b.label == "Удалить из истории").click().run()
+    assert not app.exception and [i for i, c in db.list_runs()] == [2]
+
+
+def test_example_and_legend_do_not_save_extra_runs(scenario):
+    db, _ = scenario
+    app = start_page()
+    app.segmented_control[0].set_value("Архивное сравнение").run()
+    app.toggle[0].set_value(True).run()
+    assert app.date_input[0].value == date(2024, 10, 23)
+    assert app.number_input[1].value == 900.
+    app.button[0].click().run()
+    assert not app.exception and not app.error
+    c = db.list_runs()[0][1]
+    assert c.start_utc == pd.Timestamp("2024-10-23T14:30Z") and c.end_utc == c.start_utc + HORIZON
+    for box in app.checkbox:
+        box.uncheck()
+    app.run()
+    assert not app.exception and len(db.list_runs()) == 1
+    assert any("Включите хотя бы одну" in item.value for item in app.info)
+    from src.labels import HINTS, BEFORE, AFTER
+    for frame in app.dataframe:
+        keys = list(frame.value.columns)
+        assert all(HINTS[key] for key in keys)
+        if BEFORE in keys:
+            assert keys.index(BEFORE) + 1 == keys.index(AFTER)
+
+
+def test_launcher_reuses_or_starts_server(monkeypatch):
+    from src import launch
+    from streamlit.web import cli
+    calls = []
+    monkeypatch.setattr(launch, "available", lambda port: False)
+    monkeypatch.setattr(launch, "running", lambda url: True)
+    monkeypatch.setattr(launch.webbrowser, "open", lambda url: calls.append(url) or True)
+    assert launch.main() == 0 and calls == ["http://127.0.0.1:8502"]
+    monkeypatch.setattr(launch, "running", lambda url: False)
+    monkeypatch.setattr(launch, "available", lambda port: True)
+    monkeypatch.setattr(cli, "main", lambda args, standalone_mode: calls.append(args))
+    launch.main()
+    assert calls[1][0] == "run" and Path(calls[1][1]).is_file()
+    assert "--server.showEmailPrompt=false" in calls[1]
+    assert "--server.headless=false" in calls[1] and "--server.port=8502" in calls[1]
+    monkeypatch.setattr(launch, "available", lambda port: port == 8503)
+    launch.main()
+    assert "--server.port=8503" in calls[2]

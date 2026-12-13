@@ -9,6 +9,7 @@ from src.battery import HOURS, plan, rolling_steps
 from src.data import STEP, read_load
 from src.features import FeatureBuilder, HORIZON, SPLITS, TARGET_COLUMNS
 from src.forecast import load_model, mean_absolute_errors, mlp_forecast, weekly_forecast
+from src.labels import BEFORE, AFTER
 from src.storage import Conditions, JournalStep
 
 METHODS = {"weekly": "Недельный", "mlp": "MLP"}
@@ -133,11 +134,11 @@ def archive_tables(c: Conditions, rows: list[JournalStep]):
             item, x = row.schedule.steps[0], row.execution
             s = x.step
             journal.append({
-                "Начало, UTC": row.origin_utc.strftime("%Y-%m-%d %H:%M"), "Прогноз": label,
+                "Начало, UTC": row.origin_utc.strftime("%Y-%m-%d %H:%M"), "Метод прогноза": label,
                 "Нагрузка, кВт": x.actual_load_kw, "Прогноз, кВт": item.forecast_kw,
                 "Команда": s.action, "Заряд, кВт": s.charge_kw, "Разряд, кВт": s.discharge_kw,
-                "Сеть, кВт": x.grid_kw, "После, кВт·ч": s.after_kwh, "Заряд, %": s.soc_percent,
-                "До, кВт·ч": s.before_kwh, "Потери, кВт·ч": s.loss_kwh,
+                "Мощность сети в симуляции, кВт": x.grid_kw, BEFORE: s.before_kwh, AFTER: s.after_kwh,
+                "Заряд в конце, %": s.soc_percent, "Потери, кВт·ч": s.loss_kwh,
                 "Сверх предела, кВт": x.above_limit_kw, "Обратный поток, кВт·ч": x.export_kwh,
                 "Причина": item.reason,
             })

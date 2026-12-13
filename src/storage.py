@@ -244,6 +244,19 @@ class Storage:
             steps = db.execute("SELECT * FROM steps WHERE run_id=? ORDER BY origin_utc, method", (run_id,))
             return c, [_decode_step(r, c.limit_kw) for r in steps]
 
+    def delete_runs(self, selected: dict[int, str]) -> None:
+        """Delete only confirmed snapshots, including their steps, or roll back the whole selection."""
+        if not selected:
+            raise ValueError("Выберите хотя бы один расчёт.")
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for run_id, request_id in selected.items():
+                row = db.execute("SELECT request_id FROM runs WHERE id=?", (run_id,)).fetchone()
+                if row is None or row["request_id"] != request_id:
+                    raise ValueError("История изменилась. Заново выберите расчёты для удаления.")
+                db.execute("DELETE FROM steps WHERE run_id=?", (run_id,))
+                db.execute("DELETE FROM runs WHERE id=?", (run_id,))
+
     def save_run(self, conditions: Conditions, rows: Iterable[JournalStep]) -> int:
         """Reuse the request ID for retries. A new calculation gets a new ID."""
         c = conditions
