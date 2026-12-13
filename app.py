@@ -29,7 +29,6 @@ def card_line(card):
 
 def registry(db, cards, chosen):
     st.subheader("Реестр накопителей")
-    st.caption(SITE_HELP)
     grid(pd.DataFrame([{"№": c.id, "Название": c.name, SITE: c.location,
                                 **{label: getattr(c.battery, k) for k, label in FIELDS.items()}}
                                for c in cards]))
@@ -86,8 +85,7 @@ def show_plan(row, c, run_id, *, chart=True):
         st.subheader("Измеренная нагрузка до расчёта и прогноз на четыре часа")
         explain_graph(row, c.context_kw)
         chart_controls(forecast_series(row, c.context_kw), f"forecast-{c.request_id}", c.limit_kw)
-    st.markdown("**План на 16 интервалов**", help=ROLLING)
-    st.caption(ROLLING)
+    st.markdown("**План на 16 интервалов**", help=ROLLING if c.mode == "recommendation" else None)
     table(plan_table(row), f"{row.method}-{row.origin_utc:%Y%m%d-%H%M}", run_id, "план", 605)
 
 
@@ -130,7 +128,6 @@ def show_archive(c, rows, run_id):
     filtered = journal if value == "Оба метода" else journal[journal["Метод прогноза"] == value]
     table(filtered, "journal", run_id, "журнал")
     st.markdown("**Как связан журнал с планами?**", help=ROLLING)
-    st.caption(ROLLING)
     with st.expander("Открыть план для отдельного шага"):
         st.write("Выберите строку по времени и методу. Первая команда этого плана попала в журнал. "
                  "Остальные строки показывают, что предлагалось в тот момент на следующие интервалы.")
@@ -154,8 +151,6 @@ def display(db, run_id):
     st.text(f"{card_line(c.card)}  |  {c.series}  |  {c.start_utc:%d.%m.%Y %H:%M} – {c.end_utc:%d.%m.%Y %H:%M} UTC")
     st.caption(f"Начальный заряд {c.initial_soc_percent:g} % · Предел импорта {c.limit_kw:g} кВт")
     with st.expander("Сохранённые условия и проверка расчёта"):
-        st.text(f"{SITE} · {c.card.location}")
-        st.caption(SITE_HELP)
         grid(pd.DataFrame([{label: getattr(c.card.battery, k) for k, label in FIELDS.items()}]))
         st.markdown(f"**Исходные измерения нагрузки** · файл {c.series}.parquet, OpenSTEF / Liander, 2024 год")
         st.caption("SHA-256 представляет собой контрольную сумму всего файла измерений. "
@@ -171,7 +166,6 @@ def display(db, run_id):
                 st.caption("Позволяет определить, какой экземпляр нейросети и сохранённых преобразований "
                            "использовали для прогноза. У файла измерений своя контрольная сумма.")
             st.code(version, language=None)
-        st.caption(REPLAY)
         if st.button("Пересчитать планы и сверить с журналом", help=REPLAY, key=f"check-{c.request_id}"):
             if list(storage.replay(c, rows)) == rows:
                 st.success("Все планы и результаты совпали. Использованы записанные прогнозы.")
@@ -194,8 +188,6 @@ def inputs(db, card, page):
                "попали в этот период. Время указано в UTC (всемирное координированное время), шаг равен 15 минутам.")
     demo = False
     if archive:
-        st.caption("Время окончания задаёт правую границу. Например, при окончании в 20:30 "
-                   "последняя команда действует с 20:15 до 20:30. Следующая четверть часа уже не входит в расчёт.")
         demo = st.toggle("Подставить пример с разными пиками за 23 октября", key=f"demo-{card.id}")
         if demo:
             st.info("Для исходной карточки №1 с ёмкостью 1 000 кВт·ч этот пример показывает три разных пика. "

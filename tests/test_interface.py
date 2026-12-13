@@ -271,3 +271,29 @@ def test_launcher_reuses_or_starts_server(monkeypatch):
     monkeypatch.setattr(launch, "available", lambda port: port == 8503)
     launch.main()
     assert "--server.port=8503" in calls[2]
+
+def test_explanations_only_at_intended_controls(scenario):
+    from src.labels import REPLAY, ROLLING, SITE, SITE_HELP
+
+    app = start_page()
+    for archive in (False, True):
+        if archive:
+            app.segmented_control[0].set_value("Архивное сравнение").run()
+        app.button[0].click().run()
+        assert not app.exception and not app.error
+        for item in app.caption:
+            assert item.value not in (REPLAY, ROLLING, SITE_HELP)
+            assert "Время окончания задаёт правую границу" not in item.value
+            assert "Для примера с разными пиками выберите" not in item.value
+        conditions = next(e for e in app.expander if e.label == "Сохранённые условия и проверка расчёта")
+        assert not any(SITE in t.value for t in conditions.text)
+        assert conditions.button[0].proto.help == REPLAY
+        plan = next(m for m in app.markdown if m.value == "**План на 16 интервалов**")
+        assert plan.proto.help == ("" if archive else ROLLING)
+        if archive:
+            link = next(m for m in app.markdown if "Как связан журнал с планами?" in m.value)
+            assert link.proto.help == ROLLING
+    app.segmented_control[0].set_value("Накопители").run()
+    assert not app.exception
+    assert all(item.value != SITE_HELP for item in app.caption)
+    assert next(field for field in app.text_input if field.label == SITE).proto.help == SITE_HELP
