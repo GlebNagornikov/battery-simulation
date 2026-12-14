@@ -13,38 +13,44 @@ COLORS = {
 }
 
 
-def grid(frame, height="auto"):
-    counts = {"Прогнозов", "Оценено", "Пропущено при оценке", "№", "Начало интервала через, мин"}
+def grid(frame, height="auto", *, hints=HINTS):
+    counts = {"Прогнозов", "Оценено", "Пропущено при оценке", "№", "Начало интервала через, мин",
+              "Сценарий", "Интервалов"}
     config = {}
     for k in frame:
         if pd.api.types.is_numeric_dtype(frame[k]):
             fmt = "%.0f" if k in counts else "%.3f" if k.startswith("КПД") else "%.2f"
-            config[k] = st.column_config.NumberColumn(help=HINTS[k], format=fmt)
+            config[k] = st.column_config.NumberColumn(help=hints[k], format=fmt)
         else:
-            config[k] = st.column_config.Column(help=HINTS[k])
+            config[k] = st.column_config.Column(help=hints[k])
     st.caption("Наведите курсор на заголовок столбца, чтобы увидеть пояснение. "
                "Если таблица не помещается, прокрутите её вправо.")
     st.dataframe(frame, hide_index=True, column_config=config, height=height, placeholder="·")
     with st.expander("Что означают столбцы этой таблицы?"):
         for name in frame.columns:
-            st.markdown(f"**{name}**. {HINTS[name]}")
+            st.markdown(f"**{name}**. {hints[name]}")
 
 
-def chart_controls(frame, key, limit=None):
+def line_selection(names, key, limit=None):
     st.caption("Снимите отметку, чтобы скрыть линию. Если линии совпали, оставьте одну из них.")
     selected = []
     with st.container(horizontal=True):
-        for name in frame:
+        for name in names:
             label = f":{COLORS[name]}[●] {name}"
             if st.checkbox(label, value=True, key=f"{key}-{name}"):
                 selected.append(name)
         show_limit = limit is not None and st.checkbox(
             f":red[┄] Целевой предел импорта {limit:g} кВт", value=True, key=f"{key}-limit")
+    if not selected:
+        st.info("Включите хотя бы одну линию данных над графиком.")
+    return selected, show_limit
+
+
+def chart_controls(frame, key, limit=None):
+    selected, show_limit = line_selection(frame, key, limit)
     if selected:
         st.altair_chart(curves(frame[selected], limit=limit, show_limit=show_limit),
                         theme=None, width="stretch", key=key)
-    else:
-        st.info("Включите хотя бы одну линию данных над графиком.")
 
 
 def explain_graph(row, history):

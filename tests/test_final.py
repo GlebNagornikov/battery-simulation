@@ -10,6 +10,7 @@ from streamlit.testing.v1 import AppTest
 from src import final
 from src.data import STEP
 from src.final import ROOT, SEG, TIME
+from src.final_ui import mae_chart
 from src.labels import BEFORE, AFTER
 
 
@@ -60,6 +61,51 @@ def test_report_ui():
             assert len(app.dataframe[0].value) == 192
         if mode == "Все итоги":
             assert len(app.dataframe[0].value) == 6
+
+
+@installed
+def test_final_columns_have_contextual_help():
+    app = page()
+    for mode in ("День максимума", "Проигрыш MLP", "Все итоги"):
+        app.radio[0].set_value(mode).run()
+        table = app.dataframe[0]
+        config = json.loads(table.proto.columns)
+        assert all(config[k]["help"].strip() for k in table.value)
+        if mode == "Все итоги":
+            assert "отрезка" in config[TIME]["help"]
+            assert "максимум" in config["Время пика, UTC"]["help"]
+        else:
+            assert "15-минутного интервала" in config[TIME]["help"]
+
+
+@installed
+def test_error_view_uses_all_origins_and_interactive_lines():
+    app = page()
+    app.radio[0].set_value("Ошибки прогноза").run()
+    text = " ".join(m.value for m in app.markdown)
+    for phrase in ("01.11.2024 00:00", "02.11.2024 20:30", "03.11.2024 01:00", "31.12.2024 20:15",
+                   "178 прогнозов", "5 645 прогнозов", "181,83 кВт", "119,00 кВт", "225–240 минут"):
+        assert phrase in text
+    assert len(app.get("vega_lite_chart")) == 1 and not app.get("imgs")
+    app.checkbox[0].uncheck().run()
+    assert len(app.get("vega_lite_chart")) == 1
+    app.checkbox[1].uncheck().run()
+    assert not app.get("vega_lite_chart") and not app.exception
+    app.checkbox[0].check().run()
+    assert len(app.get("vega_lite_chart")) == 1
+
+
+@installed
+def test_chart_points_match_full_period_scores():
+    chart = mae_chart(read("horizons"), ["Недельный", "MLP"]).to_dict()
+    assert chart["height"] == 265
+    points = chart["data"]["values"]
+    assert [p["step"] for p in points] == list(range(1, 17))
+    assert points[0]["window"] == "0–15 мин" and points[-1]["window"] == "225–240 мин"
+    scores = json.loads((ROOT / "scores.json").read_text(encoding="utf-8"))["scores"]
+    for key, name in final.METHODS.items():
+        expected = scores[key]["mae_by_horizon_kw"]
+        np.testing.assert_allclose([p[name] for p in points], list(expected.values()))
 
 
 @installed

@@ -1,12 +1,72 @@
 """Read-only view of the CLI experiment. Never use the editable battery card here."""
 import json
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
 from src.final import ROOT, SEG, TIME, digest
-from src.reporting import number
-from src.ui import chart_controls
+from src.labels import FINAL_SUMMARY_HINTS
+from src.reporting import COLORS, number
+from src.ui import chart_controls, grid, line_selection
+
+
+def mae_chart(horizons, methods):
+    """Compare the same forecast position across all common origins."""
+    common = horizons.loc[horizons[SEG] == "Все"].sort_values("Начало интервала через, мин")
+    points = []
+    for i, (_, row) in enumerate(common.iterrows(), 1):
+        minute = int(row["Начало интервала через, мин"])
+        point = {"step": i, "window": f"{minute}–{minute + 15} мин"}
+        for method in methods:
+            point[method] = row[f"{method}, кВт"]
+            point[method + "_label"] = number(point[method]) + " кВт"
+        points.append(point)
+    return alt.Chart(alt.Data(values=points)).transform_fold(methods, as_=["method", "mae"]).mark_line(
+        strokeWidth=2.5, point=alt.OverlayMarkDef(filled=True, size=60)
+    ).encode(
+        x=alt.X("step:O", title="Номер 15-минутного интервала после выдачи прогноза",
+                axis=alt.Axis(labelAngle=0, labelOverlap=False)),
+        y=alt.Y("mae:Q", title="Средняя абсолютная ошибка, кВт", scale=alt.Scale(zero=True)),
+        color=alt.Color("method:N", legend=None,
+                        scale=alt.Scale(domain=methods, range=[COLORS[k] for k in methods])),
+        strokeDash=alt.StrokeDash("method:N", legend=None, scale=alt.Scale(
+            domain=methods, range=[[6, 4] if k == "Недельный" else [1, 0] for k in methods])),
+        tooltip=[alt.Tooltip("step:O", title="Интервал"), alt.Tooltip("window:N", title="От выдачи прогноза"),
+                 *[alt.Tooltip(k + "_label:N", title=k) for k in methods]],
+    ).properties(height=265).configure_view(stroke=None)
+
+
+def show_errors(result, horizons):
+    def count(n):
+        return f"{n:,}".replace(",", " ")
+
+    weekly, mlp = [result["scores"][key]["mae_kw"] for key in ("weekly", "mlp")]
+    with st.container(width=1100):
+        st.markdown("**Ошибка прогноза за ноябрь и декабрь 2024 года**")
+        st.write("Недельный метод использует нагрузку семью днями ранее. Из-за трёх пропусков 27 октября "
+                 f"пришлось исключить {result['origins'] - result['common']} моментов выдачи прогноза подряд. "
+                 "Поэтому тест разделили на два отрезка (UTC).")
+        for i, segment in enumerate(result["segments"], 1):
+            start = pd.Timestamp(segment["start"])
+            end = pd.Timestamp(segment["end_exclusive"])
+            st.markdown(f"**Сценарий {i}** · с {start:%d.%m.%Y %H:%M} до {end:%d.%m.%Y %H:%M} "
+                        f"· {count(segment['count'])} прогнозов на каждый метод")
+        st.write(f"Средняя абсолютная ошибка (MAE) по всем прогнозам за оба отрезка составляет "
+                 f"**{number(weekly)} кВт** у недельного метода и **{number(mlp)} кВт** у MLP.")
+        st.caption(f"Оба метода дали прогноз в {count(result['common'])} из {count(result['origins'])} "
+                   f"случаев ({number(result['coverage_percent'])} %). "
+                   f"Каждый прогноз охватывает 4 часа, то есть 16 интервалов по 15 минут. "
+                   f"Всего на метод приходится {count(result['common'])} × 16 = "
+                   f"{count(result['pairs_per_method'])} сравнений с измерениями.")
+        st.markdown("**Как меняется ошибка от первого интервала к шестнадцатому**")
+        st.write(f"Каждая точка показывает среднюю абсолютную ошибку {count(result['common'])} прогнозов "
+                 "на одном и том же шаге. Первый шаг охватывает 0–15 минут с момента выдачи прогноза, "
+                 "последний охватывает 225–240 минут.")
+        selected, _ = line_selection(["Недельный", "MLP"], "final-mae")
+        if selected:
+            st.altair_chart(mae_chart(horizons, selected), theme=None, width="stretch", key="final-mae")
+            st.caption("Наведите курсор на точку, чтобы увидеть время от выдачи прогноза и значение MAE.")
 
 
 def show_results():
@@ -59,16 +119,11 @@ def show_results():
     view = st.radio("Детали эксперимента", ["День максимума", "Проигрыш MLP", "Ошибки прогноза", "Все итоги"],
                     horizontal=True)
     if view == "Ошибки прогноза":
-        weekly, mlp = [result["scores"][key]["mae_kw"] for key in ("weekly", "mlp")]
-        st.write(f"Средняя абсолютная ошибка по обоим отрезкам составляет **{number(weekly)} кВт** "
-                 f"у недельного метода и **{number(mlp)} кВт** у MLP. "
-                 f"Общих прогнозов {result['common']} из {result['origins']} ({number(result['coverage_percent'])} %). "
-                 f"На каждый метод приходится {result['pairs_per_method']} пар прогноза и измерения.")
-        st.image(str(checked("mae.png")), width="stretch")
+        show_errors(result, data("horizons"))
     elif view == "Все итоги":
         st.write("Пропуски во входных данных разделили тест на независимые отрезки. "
                  "Каждый начинается с одинакового заряда. Ошибки и пики ниже даны отдельно для каждого отрезка.")
-        st.dataframe(summary, hide_index=True)
+        grid(summary, hints=FINAL_SUMMARY_HINTS)
         for name in ("summary", "journal", "horizons", "coverage"):
             st.download_button(f"Скачать {name}.csv", checked(name+".csv").read_bytes(),
                                name+".csv", on_click="ignore")
@@ -89,4 +144,4 @@ def show_results():
             chart_controls(part, "final-"+name, scenario["grid_import_target_kw"] if name == "power" else None)
         j = data("journal")
         st.markdown("**Журнал исполнения за сутки**")
-        st.dataframe(j[j[TIME].str.startswith(str(day.date()))].drop(columns=SEG), hide_index=True)
+        grid(j[j[TIME].str.startswith(str(day.date()))].drop(columns=SEG), height=420)
