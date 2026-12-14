@@ -302,6 +302,11 @@ def add_storage_commands(commands):
         command.add_argument("--db", type=Path, help="Путь к отдельной базе SQLite")
 
 
+def final_experiment(args):
+    from src.final import run
+    return run(args)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Прототип управления аккумуляторным накопителем")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -325,6 +330,9 @@ def main() -> int:
     battery.add_argument("--at", help="Построить планы OS Edam на указанное время с часовым поясом")
     battery.set_defaults(handler=check_battery)
     add_storage_commands(commands)
+    final = commands.add_parser("final", help="Воспроизвести итоговый эксперимент OS Edam")
+    final.add_argument("--verify", action="store_true", help="Пересчитать и сравнить с сохранённым опытом")
+    final.set_defaults(handler=final_experiment)
     args = parser.parse_args()
     try:
         return args.handler(args)

@@ -1,4 +1,4 @@
-"""Validation runs shared by the desktop UI and CLI. All timestamps are UTC."""
+"""Runs shared by the desktop UI and CLI. All timestamps are UTC."""
 
 from dataclasses import replace
 from math import fsum
@@ -16,6 +16,7 @@ METHODS = {"weekly": "Недельный", "mlp": "MLP"}
 BASE = "Без батареи"
 FIRST, STOP = SPLITS["validation"]
 LAST = STOP - HORIZON
+WEEKLY_VERSION = "weekly-utc-7d-v1"
 
 
 def context(builder, c):
@@ -40,7 +41,7 @@ def calculate(card, start, end, soc, limit, *, method=None):
     if start < FIRST or last > LAST:
         raise ValueError("Дата недоступна. Выберите момент с 01.09.2024 00:00 до 31.10.2024 20:00 UTC. "
                          "Для последнего прогноза нужны все четыре часа валидации.")
-    versions = {"weekly": "weekly-utc-7d-v1"}
+    versions = {"weekly": WEEKLY_VERSION}
     if method != "weekly":
         model, report = load_model()
         versions["mlp"] = report["model_sha256"]
@@ -80,11 +81,18 @@ def calculate(card, start, end, soc, limit, *, method=None):
             issues.append("Выберите другое время.")
         raise ValueError(" ".join(issues))
 
-    b = card.battery
-    initial = b.initial_energy(soc)
+    return simulate(c, builder, times, predictions, method)
+
+
+def simulate(c, builder, times, predictions, method=None):
+    """One complete, uninterrupted run. Forecasts are fixed before execution."""
+    b = c.card.battery
+    initial = b.initial_energy(c.initial_soc_percent)
+    limit = c.limit_kw
     if method:
-        rows = [JournalStep(start, method, plan(b, initial, predictions[method][0], limit))]
+        rows = [JournalStep(c.start_utc, method, plan(b, initial, predictions[method][0], limit))]
     else:
+        actual = builder.measurements(times).load_kw
         streams = {k: rolling_steps(b, initial, limit, values, actual) for k, values in predictions.items()}
         rows = [JournalStep(t, k, *next(stream)) for t in times for k, stream in streams.items()]
     return replace(c, context_kw=context(builder, c)), rows

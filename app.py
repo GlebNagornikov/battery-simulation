@@ -21,6 +21,7 @@ PLAN = "Прогноз и план"
 ARCHIVE = "Архивное сравнение"
 REGISTRY = "Накопители"
 HISTORY = "История"
+FINAL = "Итоговый тест"
 
 
 def card_line(card):
@@ -262,11 +263,20 @@ def inputs(db, card, page):
 
 
 def main():
-    db = storage.Storage(storage.DB_PATH)
-    cards = {c.id: c for c in db.list_cards()}
     with st.sidebar:
         st.header("OS Edam")
         st.caption("OpenSTEF · Liander 2025")
+    st.title("Управление накопителем")
+    page = st.segmented_control("Раздел", [PLAN, ARCHIVE, REGISTRY, HISTORY, FINAL],
+                                default=FINAL if st.query_params.get("report") == "final" else PLAN,
+                                help=MODE_HELP, required=True)
+    if page == FINAL:
+        from src.final_ui import show_results
+        show_results()
+        return
+    db = storage.Storage(storage.DB_PATH)
+    cards = {c.id: c for c in db.list_cards()}
+    with st.sidebar:
         if "new_card" in st.session_state:
             st.session_state.card = st.session_state.pop("new_card")
             st.success("Карточка сохранена.")
@@ -285,9 +295,6 @@ def main():
         else:
             st.caption("В реестре нет батарей.")
 
-    st.title("Управление накопителем")
-    page = st.segmented_control("Раздел", [PLAN, ARCHIVE, REGISTRY, HISTORY], default=PLAN,
-                                help=MODE_HELP, required=True)
     if page == REGISTRY:
         registry(db, list(cards.values()), card)
     elif page == HISTORY:
