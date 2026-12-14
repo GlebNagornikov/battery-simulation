@@ -68,7 +68,7 @@ def test_offline_release(tmp_path, monkeypatch):
         data = exports[f"run-3-{kind}.csv"]
         assert data.startswith(b"\xef\xbb\xbf")
         parsed = pd.read_csv(io.BytesIO(data), sep=";", decimal=",")
-        pd.testing.assert_frame_equal(parsed.fillna(""), frame.reset_index(drop=True).fillna(""),
+        pd.testing.assert_frame_equal(parsed, frame.reset_index(drop=True),
                                       check_dtype=False, atol=1e-9, rtol=0)
     app.radio[0].set_value("MLP").run()
     assert len(pd.read_csv(io.BytesIO(exports["run-3-journal.csv"]), sep=";")) == 16
