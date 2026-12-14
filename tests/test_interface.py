@@ -297,3 +297,84 @@ def test_explanations_only_at_intended_controls(scenario):
     assert not app.exception
     assert all(item.value != SITE_HELP for item in app.caption)
     assert next(field for field in app.text_input if field.label == SITE).proto.help == SITE_HELP
+
+
+def test_modes_and_grid_target(scenario):
+    from src.labels import MODE_HELP
+
+    app = start_page()
+    switch = app.segmented_control[0]
+    assert switch.proto.help == MODE_HELP
+    assert "один прогноз" in MODE_HELP and "первую команду к измеренной нагрузке" in MODE_HELP
+    for mode in ("Прогноз и план", "Архивное сравнение"):
+        app.segmented_control[0].set_value(mode).run()
+        assert app.number_input[1].label == "Целевой предел импорта, кВт"
+        app.button[0].click().run()
+        assert not app.exception and not app.error
+        assert any("Целевой предел импорта 1250" in box.label for box in app.checkbox)
+        assert any("Целевой предел импорта 1250" in c.value for c in app.caption)
+        assert "Превышение целевого предела импорта, кВт" in app.dataframe[-1].value
+
+
+def test_delete_card_confirm_selection_and_empty_registry(scenario):
+    db, _ = scenario
+    card = db.get_card(1)
+    second = db.create_card("Вторая", card.location, card.battery)
+    run_id = db.save_run(*calculate(card, T, T + 2 * STEP, 50, 1250))
+    saved = db.get_run(run_id)
+    app = start_page()
+    app.segmented_control[0].set_value("Накопители").run()
+    assert app.button[-1].disabled and len(db.list_cards()) == 2
+    app.checkbox[0].check().run()
+    app.sidebar.selectbox[0].set_value(second).run()
+    assert app.button[-1].disabled and not app.checkbox[0].value
+    app.checkbox[0].check().run()
+    app.button[-1].click().run()
+    assert not app.exception and db.list_cards() == [card]
+    assert app.sidebar.selectbox[0].value == 1 and app.button[-1].disabled
+    app.checkbox[0].check().run()
+    app.button[-1].click().run()
+    assert not app.exception and not app.sidebar.selectbox
+    assert storage.Storage(db.path).list_cards() == []
+    for page in ("Прогноз и план", "Архивное сравнение"):
+        app.segmented_control[0].set_value(page).run()
+        assert not app.exception and not app.date_input and "создайте карточку" in app.info[0].value
+    app.segmented_control[0].set_value("История").run()
+    assert not app.exception and db.get_run(run_id) == saved
+    next(b for b in app.button if "сверить" in b.label).click().run()
+    assert any("совпали" in message.value for message in app.success)
+    app.segmented_control[0].set_value("Накопители").run()
+    app.text_input[0].set_value("Новая")
+    app.button[0].click().run()
+    assert not app.exception and [c.name for c in db.list_cards()] == ["Новая"]
+    assert app.sidebar.selectbox[0].value == db.list_cards()[0].id
+
+
+def test_old_registry_and_journal_after_card_removal(scenario):
+    from dataclasses import replace
+
+    db, _ = scenario
+    card = db.get_card(1)
+    run_id = db.save_run(*calculate(card, T, T + HORIZON, 50, 900, method="weekly"))
+    saved = db.get_run(run_id)
+    with db._connection() as conn:
+        conn.execute("ALTER TABLE batteries DROP COLUMN is_deleted")
+        conn.execute("UPDATE steps SET plan_json=replace(plan_json, 'выше целевого предела импорта.', 'выше предела.')")
+    db = storage.Storage(db.path)
+    assert db.list_cards() == [card] and db.get_run(run_id) == saved
+    changed = replace(card, name="Другая")
+    db.update_card(changed)
+    with pytest.raises(ValueError, match="изменилась"):
+        db.delete_card(card)
+    assert db.list_cards() == [changed]
+    db.delete_card(changed)
+    with pytest.raises(ValueError, match="не найдена"):
+        db.get_card(card.id)
+    with pytest.raises(ValueError, match="не найдена"):
+        db.update_card(card)
+    with pytest.raises(ValueError, match="удалена"):
+        db.save_run(*calculate(card, T, T + HORIZON, 50, 1250, method="weekly"))
+    assert db.get_run(run_id) == saved
+    assert list(storage.replay(*saved)) == saved[1]
+    with db._connection() as conn:
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()

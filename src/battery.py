@@ -123,7 +123,7 @@ def plan(battery: Battery, energy_kwh: float, forecast_kw: Iterable[float], limi
         raise ValueError(f"Нужно {N_STEPS} прогнозных значений.")
     _check_numbers(energy_kwh, limit_kw, *forecast)
     if limit_kw < 0:
-        raise ValueError("Предел импорта не может быть отрицательным.")
+        raise ValueError("Целевой предел импорта не может быть отрицательным.")
     excess = [max(0.0, p - limit_kw) for p in forecast]
     needs = [min(p, battery.max_discharge_kw) * HOURS / battery.discharge_efficiency for p in excess]
     rows = []
@@ -137,7 +137,7 @@ def plan(battery: Battery, energy_kwh: float, forecast_kw: Iterable[float], limi
                 limits.append("предел мощности разряда")
             if step.discharge_kw + EPS < min(excess[i], battery.max_discharge_kw):
                 limits.append("недостаток энергии сверх минимума")
-            reason = "Прогноз выше предела. " + (
+            reason = "Прогноз выше целевого предела импорта. " + (
                 "Ограничения включают " + " и ".join(limits) + "." if limits else "Запаса и мощности достаточно."
             )
         elif power < limit_kw and deficit > EPS:
@@ -152,7 +152,7 @@ def plan(battery: Battery, energy_kwh: float, forecast_kw: Iterable[float], limi
             elif deficit <= EPS:
                 reason = "Запаса достаточно для будущих разрядов."
             else:
-                reason = "Для заряда нет свободной мощности до предела."
+                reason = "Для заряда нет свободной мощности до целевого предела импорта."
         grid = step.grid_kw(power)
         uncovered = grid - limit_kw if grid > limit_kw + EPS else 0.0
         rows.append(PlannedStep(power, future, step, grid, uncovered, reason))

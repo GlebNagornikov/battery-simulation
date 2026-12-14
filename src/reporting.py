@@ -60,7 +60,7 @@ def save_battery_chart(rows: pd.DataFrame, destination: Path = BATTERY_CHART) ->
     ).properties(width=760, height=140)
     chart = alt.vconcat(upper, lower, spacing=22).properties(
         title=alt.TitleParams("Заряд перед пиком и разряд во время пика", anchor="start",
-                              subtitle=f"Условный пример с точным прогнозом. Пунктир показывает предел {limit} кВт."),
+                              subtitle=f"Условный пример с точным прогнозом. Пунктир показывает целевой предел импорта {limit} кВт."),
     ).configure_axis(labelFont="Arial", titleFont="Arial", labelFontSize=12, titleFontSize=13,
                      titlePadding=10, gridColor="#e5eaef").configure_legend(
         labelFont="Arial", labelFontSize=13,
@@ -187,7 +187,7 @@ def save_load_chart(load: pd.DataFrame, destination: Path = CHART_FILE) -> Path:
         height=205,
         title=alt.TitleParams(
             "8–14 января 2024 г.",
-            subtitle=[f"Четвертьчасовые значения. Пунктир показывает сценарный предел импорта {limit_kw} кВт."],
+            subtitle=[f"Четвертьчасовые значения. Пунктир показывает целевой предел импорта {limit_kw} кВт."],
         ),
     )
     chart = alt.vconcat(year_view, week_view, spacing=24).properties(
@@ -220,7 +220,7 @@ def explain(row, battery):
     text = [
         f"С {start:%d.%m %H:%M} до {start + 16 * STEP:%d.%m %H:%M} UTC ожидается максимум "
         f"{number(peak.forecast_kw)} кВт в интервале {t:%H:%M}–{t + STEP:%H:%M}. "
-        f"Цель состоит в том, чтобы брать из сети не более {number(schedule.limit_kw)} кВт.",
+        f"Целевой предел импорта составляет {number(schedule.limit_kw)} кВт.",
         f"В {start:%H:%M} запас составляет {number(s.before_kwh)} кВт·ч "
         f"({number(100 * s.before_kwh / battery.capacity_kwh)} % от {number(battery.capacity_kwh)} кВт·ч). "
         f"В батарее нужно оставить {number(battery.min_kwh)} кВт·ч ({battery.soc_min_percent:g} %). "
@@ -258,7 +258,7 @@ def plan_table(row):
         "Прогноз, кВт": p.forecast_kw, "Действие": p.step.action,
         "Мощность батареи, кВт": p.step.charge_kw + p.step.discharge_kw, GRID: p.expected_grid_kw,
         BEFORE: p.step.before_kwh, AFTER: p.step.after_kwh, "Заряд в конце, %": p.step.soc_percent,
-        "Сверх предела, кВт": p.uncovered_kw,
+        "Превышение целевого предела импорта, кВт": p.uncovered_kw,
         NEED: p.future_need_kwh, "Потери, кВт·ч": p.step.loss_kwh,
         "Причина": p.reason,
     } for i, p in enumerate(row.schedule.steps)])

@@ -52,6 +52,12 @@ class Card:
     battery: Battery
 
 
+def default_card() -> Card:
+    params = read_scenario()["battery"].copy()
+    params.pop("soc_initial_percent")
+    return Card(0, params.pop("name"), SERIES, Battery(**params))
+
+
 @dataclass(frozen=True)
 class Conditions:
     card: Card
@@ -71,7 +77,7 @@ class Conditions:
         self.card.battery.initial_energy(self.initial_soc_percent)
         _check_numbers(self.limit_kw)
         if self.limit_kw < 0:
-            raise ValueError("Предел импорта не может быть отрицательным.")
+            raise ValueError("Целевой предел импорта не может быть отрицательным.")
         start, end = _utc(self.start_utc), _utc(self.end_utc)
         if self.mode not in ("recommendation", "archive") or end <= start:
             raise ValueError("Неверный режим или период.")
@@ -149,6 +155,9 @@ def _decode_step(row, limit_kw):
     planned = []
     for item in json.loads(row["plan_json"]):
         step = Step(**item.pop("step"))
+        # Older logs used shorter labels. Keep the stored snapshot intact.
+        item["reason"] = item["reason"].replace("выше предела.", "выше целевого предела импорта.").replace(
+            "до предела.", "до целевого предела импорта.")
         planned.append(PlannedStep(**item, step=step))
     schedule = Plan(limit_kw, tuple(planned))
     result = None
@@ -170,6 +179,7 @@ def _read_conditions(row):
 
 def _card(row):
     params = dict(row)
+    params.pop("is_deleted")
     return Card(params.pop("id"), params.pop("name"), params.pop("location"), Battery(**params))
 
 
@@ -180,10 +190,13 @@ class Storage:
         with self._connection() as db:
             db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
             db.execute("BEGIN IMMEDIATE")
+            if "is_deleted" not in {r["name"] for r in db.execute("PRAGMA table_info(batteries)")}:
+                db.execute("ALTER TABLE batteries ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0 "
+                           "CHECK (is_deleted IN (0,1))")
+            # Count retired cards too, so deleting the last one does not recreate the demo.
             if not db.execute("SELECT 1 FROM batteries LIMIT 1").fetchone():
-                params = read_scenario()["battery"].copy()
-                params.pop("soc_initial_percent")
-                self._insert_card(db, params.pop("name"), SERIES, Battery(**params))
+                card = default_card()
+                self._insert_card(db, card.name, card.location, card.battery)
 
     @contextmanager
     def _connection(self):
@@ -209,11 +222,11 @@ class Storage:
 
     def list_cards(self) -> list[Card]:
         with self._connection() as db:
-            return [_card(row) for row in db.execute("SELECT * FROM batteries ORDER BY id")]
+            return [_card(row) for row in db.execute("SELECT * FROM batteries WHERE is_deleted=0 ORDER BY id")]
 
     def get_card(self, card_id: int) -> Card:
         with self._connection() as db:
-            row = db.execute("SELECT * FROM batteries WHERE id=?", (card_id,)).fetchone()
+            row = db.execute("SELECT * FROM batteries WHERE id=? AND is_deleted=0", (card_id,)).fetchone()
             if row is None:
                 raise ValueError("Карточка не найдена.")
             return _card(row)
@@ -226,10 +239,19 @@ class Storage:
                     max_charge_kw=:max_charge_kw, max_discharge_kw=:max_discharge_kw,
                     soc_min_percent=:soc_min_percent, soc_max_percent=:soc_max_percent,
                     charge_efficiency=:charge_efficiency, discharge_efficiency=:discharge_efficiency
-                WHERE id=:id
+                WHERE id=:id AND is_deleted=0
             """, values)
             if not changed.rowcount:
                 raise ValueError("Карточка не найдена.")
+
+    def delete_card(self, card: Card) -> None:
+        """Retire only the confirmed version, preserving the foreign key for saved runs."""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM batteries WHERE id=? AND is_deleted=0", (card.id,)).fetchone()
+            if row is None or _card(row) != card:
+                raise ValueError("Карточка изменилась или уже удалена. Обновите реестр.")
+            db.execute("UPDATE batteries SET is_deleted=1 WHERE id=?", (card.id,))
 
     def list_runs(self) -> list[tuple[int, Conditions]]:
         with self._connection() as db:
@@ -268,6 +290,8 @@ class Storage:
                 if old != c or saved != sorted(rows, key=lambda r: (r.origin_utc, r.method)):
                     raise ValueError("Для этого запроса уже сохранён другой результат.")
                 return previous["id"]
+            if db.execute("SELECT 1 FROM batteries WHERE id=? AND is_deleted=1", (c.card.id,)).fetchone():
+                raise ValueError("Карточка удалена. Выберите другую батарею.")
             run_id = db.execute("""
                 INSERT INTO runs (request_id,battery_id,snapshot_json,series,data_sha256,start_utc,
                     end_utc,mode,versions_json,limit_kw,initial_soc_percent)

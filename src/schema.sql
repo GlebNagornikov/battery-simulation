@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS batteries (
     id INTEGER PRIMARY KEY,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0,1)),
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     location TEXT NOT NULL CHECK (length(trim(location)) > 0),
     capacity_kwh REAL NOT NULL CHECK (capacity_kwh > 0),

@@ -39,7 +39,7 @@ def chart_controls(frame, key, limit=None):
             if st.checkbox(label, value=True, key=f"{key}-{name}"):
                 selected.append(name)
         show_limit = limit is not None and st.checkbox(
-            f":red[┄] Предел импорта {limit:g} кВт", value=True, key=f"{key}-limit")
+            f":red[┄] Целевой предел импорта {limit:g} кВт", value=True, key=f"{key}-limit")
     if selected:
         st.altair_chart(curves(frame[selected], limit=limit, show_limit=show_limit),
                         theme=None, width="stretch", key=key)

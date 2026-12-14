@@ -157,7 +157,7 @@ def show_plans(at: str) -> int:
     battery = Battery(**params)
     energy = battery.initial_energy(initial_soc)
     limit = scenario["grid_import_target_kw"]
-    print(f"{name}. Начальный запас {energy:g} кВт·ч, предел {limit:g} кВт.")
+    print(f"{name}. Начальный запас {energy:g} кВт·ч, целевой предел импорта {limit:g} кВт.")
     print("Показан план. К исполнению предлагается только первая строка каждого варианта.")
     available = False
     for method, forecast in (("Недельный", weekly_forecast(builder, origins)),
@@ -170,12 +170,12 @@ def show_plans(at: str) -> int:
             continue
         schedule = plan(battery, energy, values, limit)
         available = True
-        print("Начало UTC        Прогноз   Заряд  Разряд     Сеть  Остаток   Сверх предела  Причина")
+        print("Начало UTC        Прогноз   Заряд  Разряд     Сеть  Остаток   Выше целевого предела импорта  Причина")
         print("                      кВт     кВт     кВт      кВт    кВт·ч             кВт")
         for time, row in zip(origin + TARGET_OFFSETS, schedule.steps):
             s = row.step
             print(f"{time:%Y-%m-%d %H:%M}  {row.forecast_kw:7.2f}  {s.charge_kw:6.2f}  {s.discharge_kw:6.2f}"
-                  f"  {row.expected_grid_kw:7.2f}  {s.after_kwh:7.2f}  {row.uncovered_kw:14.2f}  {row.reason}")
+                  f"  {row.expected_grid_kw:7.2f}  {s.after_kwh:7.2f}  {row.uncovered_kw:29.2f}  {row.reason}")
         print(f"На первые 15 минут выбрано действие «{schedule.steps[0].step.action}». "
               f"Максимальное непокрытое превышение за четыре часа {schedule.max_uncovered_kw:.2f} кВт.")
     return 0 if available else 1
@@ -268,7 +268,7 @@ def history(args: argparse.Namespace) -> int:
         print(f"Совпали все планы и результаты. Строк в журнале {len(rows)}.")
     print(f"№{run_id} {c.series}, {c.start_utc} ... {c.end_utc}. {c.card.name}. "
           f"Ёмкость {c.card.battery.capacity_kwh:g} кВт·ч, начальный заряд {c.initial_soc_percent:g} %, "
-          f"предел {c.limit_kw:g} кВт.")
+          f"целевой предел импорта {c.limit_kw:g} кВт.")
     print("Время UTC  Метод     Прогноз   Действие      кВт     Факт     Сеть    Запас")
     for row in rows:
         first = row.schedule.steps[0]

@@ -12,7 +12,7 @@ from src.battery import Battery
 from src.data import DATA_SHA256, STEP, read_load, read_scenario
 from src.experiment import METHODS, STOP, archive_tables, calculate, context, export_csv
 from src.features import FeatureBuilder, HORIZON
-from src.labels import FIELDS, HINTS, REPLAY, ROLLING, SITE, SITE_HELP
+from src.labels import FIELDS, HINTS, MODE_HELP, REPLAY, ROLLING, SITE, SITE_HELP
 from src.ui import archive_note, chart_controls, explain_graph, grid
 from src.reporting import explain, forecast_series, number, plan_table
 
@@ -29,10 +29,18 @@ def card_line(card):
 
 def registry(db, cards, chosen):
     st.subheader("Реестр накопителей")
-    grid(pd.DataFrame([{"№": c.id, "Название": c.name, SITE: c.location,
-                                **{label: getattr(c.battery, k) for k, label in FIELDS.items()}}
-                               for c in cards]))
-    edit = st.radio("Операция", ["Изменить выбранную", "Создать карточку"], horizontal=True) == "Изменить выбранную"
+    if "removed_card" in st.session_state:
+        st.success(st.session_state.pop("removed_card"))
+    if cards:
+        grid(pd.DataFrame([{"№": c.id, "Название": c.name, SITE: c.location,
+                            **{label: getattr(c.battery, k) for k, label in FIELDS.items()}}
+                           for c in cards]))
+        edit = st.radio("Операция", ["Изменить выбранную", "Создать карточку"],
+                        horizontal=True) == "Изменить выбранную"
+    else:
+        st.info("В реестре пока нет батарей. Создайте карточку для нового расчёта.")
+        chosen = storage.default_card()
+        edit = False
     with st.form(f"card-{chosen.id}-{edit}"):
         a, b = st.columns(2)
         name = a.text_input("Название", chosen.name if edit else "", max_chars=90)
@@ -55,6 +63,17 @@ def registry(db, cards, chosen):
                 new_id = db.create_card(name, location, battery)
             st.session_state.new_card = new_id
             st.rerun()
+
+    if edit:
+        with st.expander("Удалить выбранную карточку"):
+            st.warning("Батарея исчезнет из реестра и списка для новых расчётов. "
+                       "Сохранённые расчёты останутся в разделе «История».")
+            confirmed = st.checkbox(f"Подтверждаю удаление карточки {card_line(chosen)}",
+                                    key=f"confirm-card-{chosen.id}-{hash(chosen)}")
+            if st.button("Удалить из реестра", key=f"remove-card-{chosen.id}", disabled=not confirmed) and confirmed:
+                db.delete_card(chosen)
+                st.session_state.removed_card = f"Карточка {card_line(chosen)} удалена из реестра."
+                st.rerun()
 
 
 def table(frame, kind, run_id, label, height="auto"):
@@ -149,7 +168,7 @@ def display(db, run_id):
     title = ARCHIVE if c.mode == "archive" else f"{PLAN} · {METHODS[rows[0].method]}"
     st.subheader(f"{title} · расчёт №{run_id}")
     st.text(f"{card_line(c.card)}  |  {c.series}  |  {c.start_utc:%d.%m.%Y %H:%M} – {c.end_utc:%d.%m.%Y %H:%M} UTC")
-    st.caption(f"Начальный заряд {c.initial_soc_percent:g} % · Предел импорта {c.limit_kw:g} кВт")
+    st.caption(f"Начальный заряд {c.initial_soc_percent:g} % · Целевой предел импорта {c.limit_kw:g} кВт")
     with st.expander("Сохранённые условия и проверка расчёта"):
         grid(pd.DataFrame([{label: getattr(c.card.battery, k) for k, label in FIELDS.items()}]))
         st.markdown(f"**Исходные измерения нагрузки** · файл {c.series}.parquet, OpenSTEF / Liander, 2024 год")
@@ -190,8 +209,8 @@ def inputs(db, card, page):
     if archive:
         demo = st.toggle("Подставить пример с разными пиками за 23 октября", key=f"demo-{card.id}")
         if demo:
-            st.info("Для исходной карточки №1 с ёмкостью 1 000 кВт·ч этот пример показывает три разных пика. "
-                    "Предел 900 кВт выбран для демонстрации. После подстановки нажмите «Сравнить и сохранить».")
+            st.info("Для исходных параметров батареи с ёмкостью 1 000 кВт·ч этот пример показывает три разных пика. "
+                    "Целевой предел импорта 900 кВт выбран для демонстрации. После подстановки нажмите «Сравнить и сохранить».")
     default_day = date(2024, 10, 23) if demo else date(2024, 9, 27)
     with st.form(f"inputs-{page}-{card.id}-{demo}"):
         a, bcol, d, e = st.columns(4)
@@ -210,8 +229,10 @@ def inputs(db, card, page):
         left, right = st.columns(2)
         soc = left.number_input("Начальный заряд, %", value=float(initial), step=5.,
                                 help=f"Допустимо от {b.soc_min_percent:g} до {b.soc_max_percent:g} %")
-        limit = right.number_input("Предел импорта, кВт", value=900. if demo else float(defaults["grid_import_target_kw"]), step=25.,
-                                   help="Целевая мощность, которую желательно не превышать. Батарея может покрыть лишь часть превышения.")
+        limit = right.number_input("Целевой предел импорта, кВт", value=900. if demo else float(defaults["grid_import_target_kw"]), step=25.,
+                                   help="Максимальная мощность, которую желательно получать из сети. Это цель для планировщика. "
+                                        "Если мощности или запаса батареи не хватит, импорт может оказаться выше. "
+                                        "Само превышение этой цели не означает аварию.")
         submit = st.form_submit_button("Сравнить и сохранить" if archive else "Рассчитать и сохранить",
                                        type="primary", icon=":material/play_arrow:")
     settings = (card, day, clock, soc, limit, method, (end_day, end_time) if archive else None)
@@ -249,18 +270,24 @@ def main():
         if "new_card" in st.session_state:
             st.session_state.card = st.session_state.pop("new_card")
             st.success("Карточка сохранена.")
-        selected = st.selectbox("Карточка для расчёта", list(cards), key="card",
-                                format_func=lambda i: card_line(cards[i]))
-        card = cards[selected]
-        b = card.battery
-        st.text(f"{SITE} · {card.location}")
-        st.metric("Ёмкость", f"{b.capacity_kwh:g} кВт·ч")
-        st.write(f"Рабочий диапазон **{b.soc_min_percent:g}–{b.soc_max_percent:g} %**")
-        st.write(f"Заряд до **{b.max_charge_kw:g} кВт**  \nРазряд до **{b.max_discharge_kw:g} кВт**")
+        if st.session_state.get("card") not in cards:
+            st.session_state.pop("card", None)
+        card = None
+        if cards:
+            selected = st.selectbox("Карточка для расчёта", list(cards), key="card",
+                                    format_func=lambda i: card_line(cards[i]))
+            card = cards[selected]
+            b = card.battery
+            st.text(f"{SITE} · {card.location}")
+            st.metric("Ёмкость", f"{b.capacity_kwh:g} кВт·ч")
+            st.write(f"Рабочий диапазон **{b.soc_min_percent:g}–{b.soc_max_percent:g} %**")
+            st.write(f"Заряд до **{b.max_charge_kw:g} кВт**  \nРазряд до **{b.max_discharge_kw:g} кВт**")
+        else:
+            st.caption("В реестре нет батарей.")
 
     st.title("Управление накопителем")
     page = st.segmented_control("Раздел", [PLAN, ARCHIVE, REGISTRY, HISTORY], default=PLAN,
-                                label_visibility="collapsed", required=True)
+                                help=MODE_HELP, required=True)
     if page == REGISTRY:
         registry(db, list(cards.values()), card)
     elif page == HISTORY:
@@ -275,7 +302,7 @@ def main():
             c = runs[i]
             mode = ARCHIVE if c.mode == "archive" else f"{PLAN} · {METHODS[next(iter(c.versions))]}"
             return (f"№{i} · {mode} · {c.start_utc:%d.%m.%Y %H:%M} – {c.end_utc:%d.%m %H:%M} UTC · "
-                    f"{c.initial_soc_percent:g} % · {c.limit_kw:g} кВт · {c.card.name}")
+                    f"{c.initial_soc_percent:g} % · Целевой предел импорта {c.limit_kw:g} кВт · {c.card.name}")
 
         if "deleted" in st.session_state:
             st.success(st.session_state.pop("deleted"))
@@ -295,6 +322,9 @@ def main():
                     st.session_state.deleted = f"Удалены расчёты {numbers}."
                     st.rerun()
         display(db, selected_run)
+    elif card is None:
+        st.info("Чтобы запустить расчёт, создайте карточку в разделе «Накопители». "
+                "Прежние результаты можно открыть в разделе «История».")
     else:
         inputs(db, card, page)
 

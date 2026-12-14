@@ -139,7 +139,7 @@ def archive_tables(c: Conditions, rows: list[JournalStep]):
                 "Команда": s.action, "Заряд, кВт": s.charge_kw, "Разряд, кВт": s.discharge_kw,
                 "Мощность сети в симуляции, кВт": x.grid_kw, BEFORE: s.before_kwh, AFTER: s.after_kwh,
                 "Заряд в конце, %": s.soc_percent, "Потери, кВт·ч": s.loss_kwh,
-                "Сверх предела, кВт": x.above_limit_kw, "Обратный поток, кВт·ч": x.export_kwh,
+                "Превышение целевого предела импорта, кВт": x.above_limit_kw, "Обратный поток, кВт·ч": x.export_kwh,
                 "Причина": item.reason,
             })
     summary.insert(0, {"Режим": BASE, "Пик, кВт": peak,
